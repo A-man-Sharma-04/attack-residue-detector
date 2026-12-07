@@ -42,6 +42,12 @@ SELF_EXCLUDE_PREFIXES = (
     "/opt/residue-system",
 )
 
+# Our own service unit. Without this the 60s engine reports its own presence as
+# an unexplained new service on every fresh baseline.
+SELF_UNIT_NAMES = {
+    "residue-detector.service",
+}
+
 # Where a new systemd unit would appear.
 SYSTEMD_UNIT_DIRS = [
     "/etc/systemd/system",
@@ -137,7 +143,11 @@ def collect_services() -> dict[str, Any]:
     for d in SYSTEMD_UNIT_DIRS:
         for fn in _listdir(d):
             if fn.endswith((".service", ".timer", ".socket")):
+                if fn in SELF_UNIT_NAMES:
+                    continue
                 unit_files.append(os.path.join(d, fn))
+
+    enabled = [n for n in enabled if n not in SELF_UNIT_NAMES]
 
     return {
         "enabled_services": sorted(set(enabled)),

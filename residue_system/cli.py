@@ -27,6 +27,7 @@ if __package__ in (None, ""):  # allow running the file directly
 from residue_system.baseline import engine as baseline_mod
 from residue_system.collectors import state as collectors
 from residue_system.core.statemodel import Spec
+from residue_system import daemon as daemon_mod
 from residue_system.evidence import auditlog_source
 from residue_system.evidence import nginx_access
 from residue_system.forensic import correlator as forensic
@@ -230,6 +231,10 @@ def cmd_state(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_daemon(args: argparse.Namespace) -> int:
+    return daemon_mod.run(args.interval, args.name, args.once, args.quiet)
+
+
 # --------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
@@ -272,6 +277,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("state", help="dump current collected state (debug)")
     s.set_defaults(func=cmd_state)
+
+    d = sub.add_parser("daemon",
+                       help="continuous detection engine (60s interval)",
+                       parents=[common])
+    d.add_argument("--interval", type=int, default=Spec.SCAN_INTERVAL_SECONDS,
+                   help=f"seconds between scans (default: "
+                        f"{Spec.SCAN_INTERVAL_SECONDS})")
+    d.add_argument("--once", action="store_true",
+                   help="run one cycle and exit")
+    d.add_argument("--quiet", action="store_true",
+                   help="only print when the finding set changes")
+    d.set_defaults(func=cmd_daemon)
     return p
 
 

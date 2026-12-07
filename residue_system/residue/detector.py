@@ -70,7 +70,16 @@ def _diff_services(base: dict, cur: dict) -> list[Residue]:
     out: list[Residue] = []
     b_units = set(base.get("unit_files", []))
     c_units = set(cur.get("unit_files", []))
-    for unit in sorted(c_units - b_units):
+    new_units = sorted(c_units - b_units)
+
+    # Index the newly-appeared unit files by basename so the "newly enabled"
+    # pass below does not report the SAME change a second time. Installing a
+    # unit and enabling it used to produce two residues for one event
+    # (path + unit name), which doubled the reported count and made a single
+    # payload look like two separate findings.
+    new_by_name = {os.path.basename(u): u for u in new_units}
+
+    for unit in new_units:
         stat = collectors.file_stat(unit)
         out.append(_residue(
             ResidueType.NEW_SERVICE, unit,
@@ -80,6 +89,9 @@ def _diff_services(base: dict, cur: dict) -> list[Residue]:
     b_en = set(base.get("enabled_services", []))
     c_en = set(cur.get("enabled_services", []))
     for svc in sorted(c_en - b_en):
+        # Already reported via its unit file above.
+        if svc in new_by_name or svc.split("@")[0] in new_by_name:
+            continue
         out.append(_residue(
             ResidueType.NEW_SERVICE, svc,
             "service newly enabled at boot", baseline_value=None,

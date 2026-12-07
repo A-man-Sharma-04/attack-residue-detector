@@ -487,3 +487,82 @@ connections in quick succession. Keep the exemption in place before the demo.
 
 **Demo-script safety:** never run `hydra` or any brute-force against
 `bot-farm`.
+
+---
+
+## Continuous detection engine (60s)
+
+`Spec.SCAN_INTERVAL_SECONDS = 60` was declared and referenced nowhere: the
+system only scanned when an operator typed `residue scan`. The engine is now
+implemented in `residue_system/daemon.py` and runs as a systemd service.
+
+### Running it
+
+```bash
+sudo deploy/install_service.sh          # install + enable + start
+systemctl status residue-detector       # active (running)
+journalctl -u residue-detector -f       # live alert stream
+sudo python3 -m residue_system.cli daemon --once   # single cycle (tests)
+```
+
+State is written atomically to `/var/lib/residue-system/daemon-status.json`
+and read by the dashboard. Alerts become `alert-<stamp>-<kind>.txt` in the
+artifact directory.
+
+### Alerting policy
+
+The engine alerts on **change of the finding set**, not on every tick. A
+residue that persists for an hour is one incident, not 60 alerts; otherwise
+the operator learns to ignore the output. The signature is
+`(type, target, sha256)` per residue plus the incident state, so a transition
+such as `POSSIBLE → CORROBORATED` or `→ CONTAINED` also counts as a change.
+Clearing is an event too: 3 residues → 0 emits `cleared`, so a stalled engine
+is distinguishable from a contained one.
+
+Verified on `bot-farm`: first cycle emitted `new`, the second identical cycle
+emitted `quiet` and wrote **no** duplicate alert file; cycles then advanced
+autonomously every ~60s.
+
+Measured cost per cycle on the instance: **5–11 s**, dominated by parsing
+`/var/log/audit/audit.log` over the 24 h lookback. At a 60 s interval that is
+roughly a 10–18 % duty cycle. `MemoryMax=256M` and `CPUQuota=25%` bound the
+unit; observed RSS is 12–27 MB.
+
+### Two detector flaws the 60s loop exposed
+
+Both were invisible when scans were run by hand:
+
+1. **Self-detection.** The engine reported its own unit file as an unexplained
+   `new_service`. `SELF_UNIT_NAMES` now excludes `residue-detector.service`,
+   mirroring the existing `/opt/residue-system` source exclusion.
+2. **Double counting.** Installing and enabling a unit produced two residues
+   for one event (unit-file path *and* unit name). The "newly enabled" pass now
+   skips names already reported via a new unit file. On the target this
+   dropped the count from 8 to 5.
+
+### Caveat: the stored baseline is stale
+
+The baseline in use was captured **2026-09-29**; the host is now
+**2026-12-07**. The 5 residues currently reported are therefore legitimate
+drift (a new `local-embeddings-engine` unit, an `sshd`/`ssh` unit difference,
+and listening ports 8001/40215), **not** evidence of compromise. A fresh
+baseline must be recorded before reading the engine's output as an attack
+signal.
+
+### Alternative: systemd timer
+
+For hosts where a long-lived process is undesirable, the same engine runs as
+a one-shot under a timer:
+
+```ini
+# residue-detector.timer
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+[Install]
+WantedBy=timers.target
+```
+with `ExecStart=... daemon --once` in the service. Trade-off: a fresh process
+each tick (more overhead, no in-memory state) but nothing resident between
+scans. The service form is the default because de-duplication state persists
+in `daemon-status.json`, so both forms alert correctly.

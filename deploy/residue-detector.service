@@ -1,0 +1,39 @@
+[Unit]
+Description=Attack residue detection engine (60s continuous scan)
+Documentation=file:///opt/residue-system/docs/implementation_plan.md
+# Auditd is the evidence source; there is no point scanning before it is up.
+After=auditd.service network.target
+Wants=auditd.service
+
+[Service]
+Type=simple
+# -m residue_system.daemon keeps the 60s loop inside one process so the
+# interval does not drift with service-start overhead.
+WorkingDirectory=/opt/residue-system
+ExecStart=/usr/bin/python3 -m residue_system.daemon --interval 60
+Restart=always
+RestartSec=5
+
+# Runs as root because the evidence sources are root-only:
+#   /var/log/audit/audit.log    (0600)
+#   /etc/systemd/system         (unit-file inventory)
+#   /root/.ssh/authorized_keys  (SSH-key collector)
+# Hardening is therefore applied explicitly rather than by dropping privileges.
+User=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=full
+# Writable state: baseline, artifacts, status file.
+ReadWritePaths=/var/lib/residue-system
+# Keep the footprint bounded on a small instance alongside Docker and n8n.
+MemoryMax=256M
+CPUQuota=25%
+
+# Journald captures the alert stream.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=residue-daemon
+
+[Install]
+WantedBy=multi-user.target
