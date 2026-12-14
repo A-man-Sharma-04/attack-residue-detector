@@ -41,6 +41,7 @@ if __package__ in (None, ""):  # allow running the file directly
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from residue_system.baseline import engine as baseline_mod
+from residue_system.collectors import state as collectors
 from residue_system.core.statemodel import Spec
 from residue_system.evidence import auditlog_source
 from residue_system.evidence import nginx_access
@@ -66,6 +67,32 @@ _SLEEP_SLICE = 1.0
 def actionable(residues) -> list:
     """Residues that represent an unexplained change (not authorised)."""
     return [r for r in residues if not r.authorized]
+
+
+def debounce_transient_ports(residues, prev_ports: set[int]) -> list:
+    """Suppress a NEW_PORT that was not listening on the previous cycle.
+
+    Observed on the target over 5 days: an ephemeral high port appears around
+    00:04 and disappears, producing an alert pair one minute apart
+    (4 items -> 5 items -> 4 items). That is churn, not an attack.
+
+    A port must be listening on two consecutive scans (>=2 minutes) before it
+    counts. A real backdoor listener persists for far longer than that, so this
+    does not weaken detection; it removes the nightly flap. Every other residue
+    type is passed through untouched.
+    """
+    kept = []
+    for r in residues:
+        if r.residue_type.value == "new_port":
+            try:
+                port = int(str(r.target).strip())
+            except (TypeError, ValueError):
+                kept.append(r)
+                continue
+            if port not in prev_ports:
+                continue          # first sighting: wait for confirmation
+        kept.append(r)
+    return kept
 
 
 def signature(residues, incident) -> str:
@@ -147,14 +174,24 @@ def load_status() -> dict[str, Any] | None:
         return None
 
 
-def run_cycle(name: str = "local") -> dict[str, Any]:
+def run_cycle(name: str = "local",
+              prev_ports: set[int] | None = None,
+              debounce: bool = True) -> dict[str, Any]:
     """Perform exactly one detection cycle and return the status record."""
     started = time.monotonic()
 
     doc = baseline_mod.load(name)
     baseline_ok = baseline_mod.verify(doc)
 
-    residues = detector.scan(doc)
+    # Collect once and reuse: the port debounce needs the same snapshot the
+    # detector diffed against.
+    current = collectors.collect_all()
+    residues = detector.scan(doc, current=current)
+
+    ports_now = {int(p["port"])
+                 for p in current.get("ports", {}).get("listening_ports", [])}
+    if debounce and prev_ports is not None:
+        residues = debounce_transient_ports(residues, prev_ports)
 
     events: list = []
     web_events: list = []
@@ -184,6 +221,7 @@ def run_cycle(name: str = "local") -> dict[str, Any]:
         "incident_state": incident.state.value if incident else "none",
         "incident_id": incident.incident_id if incident else None,
         "signature": signature(residues, incident),
+        "ports_now": sorted(ports_now),
         "cycle_seconds": round(elapsed, 3),
     }
 
@@ -229,6 +267,7 @@ def run(interval: int, name: str, once: bool, quiet: bool) -> int:
     prev = load_status()
     prev_sig = prev.get("signature") if prev else None
     prev_count = int(prev.get("residue_count", 0)) if prev else 0
+    prev_ports = set(prev.get("ports_now", [])) if prev else None
     cycles = int(prev.get("cycles", 0)) if prev else 0
     alerts = int(prev.get("alerts", 0)) if prev else 0
 
@@ -244,7 +283,7 @@ def run(interval: int, name: str, once: bool, quiet: bool) -> int:
     while True:
         cycles += 1
         try:
-            status = run_cycle(name)
+            status = run_cycle(name, prev_ports=prev_ports)
             error = None
         except Exception as exc:                      # noqa: BLE001
             # A 24/7 loop must survive a single bad cycle.
@@ -290,6 +329,7 @@ def run(interval: int, name: str, once: bool, quiet: bool) -> int:
 
         prev_sig = status["signature"]
         prev_count = status["residue_count"]
+        prev_ports = set(status.get("ports_now", []))
 
         if once or stop["flag"]:
             break

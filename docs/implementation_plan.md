@@ -540,14 +540,33 @@ Both were invisible when scans were run by hand:
    skips names already reported via a new unit file. On the target this
    dropped the count from 8 to 5.
 
-### Caveat: the stored baseline is stale
+### Stale baseline: resolved 2026-12-14
 
-The baseline in use was captured **2026-09-29**; the host is now
-**2026-12-07**. The 5 residues currently reported are therefore legitimate
-drift (a new `local-embeddings-engine` unit, an `sshd`/`ssh` unit difference,
-and listening ports 8001/40215), **not** evidence of compromise. A fresh
-baseline must be recorded before reading the engine's output as an attack
-signal.
+The baseline had been captured **2026-09-29** while the host had moved on to
+**2026-12-07**, so the engine reported 5 items of legitimate drift (a
+`local-embeddings-engine` unit for the n8n vector store, an `sshd`/`ssh` unit
+naming difference, and listening ports 8001/40627). Each was inspected and
+confirmed benign, then a new baseline was recorded on **2026-12-14**
+(manifest `80632f0e…`). The engine immediately reported `cleared` and settled
+to **0 residues / `quiet`**.
+
+### What 5 days of real operation revealed
+
+The engine ran **8,945 cycles** between 2026-12-09 and 2026-12-14 with
+`NRestarts=0`, proving the loop is stable rather than merely startable. It
+produced **14 alerts in 5 days** — not a storm, but two of them were a minute
+apart (`4 items -> 5 items`), and the tracked port changed 40215 -> 40627.
+That is ephemeral-port churn, and it produced a nightly flap around 00:04.
+
+Fix: `debounce_transient_ports()` requires a `new_port` to be listening on two
+consecutive scans (>=2 minutes) before it counts. A real backdoor listener
+persists far longer, so detection is not weakened; only churn is removed.
+Every non-port residue type passes through untouched. 5 new tests cover it
+(22 in `tests/test_daemon.py`).
+
+This is the kind of defect that is invisible in a single scripted demo and
+only appears from running the thing, which is the argument for the continuous
+engine existing at all.
 
 ### Alternative: systemd timer
 

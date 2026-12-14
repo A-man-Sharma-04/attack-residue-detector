@@ -21,7 +21,8 @@ from residue_system.core.statemodel import (  # noqa: E402
     Incident, IncidentState, Residue, ResidueType,
 )
 from residue_system.daemon import (  # noqa: E402
-    actionable, classify_change, describe_change, signature,
+    actionable, classify_change, debounce_transient_ports, describe_change,
+    signature,
 )
 
 
@@ -121,6 +122,39 @@ class TestDescribe(unittest.TestCase):
         msg = describe_change("new", 3, "corroborated")
         self.assertIn("NEW", msg)
         self.assertIn("CORROBORATED", msg)
+
+
+class TestTransientPortDebounce(unittest.TestCase):
+
+    def test_first_sighting_of_port_is_suppressed(self):
+        """A port seen only this cycle is churn until it is confirmed."""
+        items = [residue(ResidueType.NEW_PORT, "40627")]
+        self.assertEqual(debounce_transient_ports(items, prev_ports=set()), [])
+
+    def test_confirmed_port_is_kept(self):
+        """Listening on two consecutive scans => real, must be reported."""
+        items = [residue(ResidueType.NEW_PORT, "8001")]
+        kept = debounce_transient_ports(items, prev_ports={8001})
+        self.assertEqual(len(kept), 1)
+
+    def test_vanished_port_is_suppressed(self):
+        items = [residue(ResidueType.NEW_PORT, "40627")]
+        self.assertEqual(
+            debounce_transient_ports(items, prev_ports={8001}), [])
+
+    def test_other_residue_types_are_untouched(self):
+        """Debounce must not weaken service/file/executable detection, which
+        is the actual attack surface."""
+        items = [
+            residue(ResidueType.NEW_SERVICE, "/etc/systemd/system/x.service"),
+            residue(ResidueType.NEW_EXECUTABLE, "/opt/.cache/update"),
+            residue(ResidueType.FILE_MODIFIED, "/var/www/college/index.php"),
+        ]
+        self.assertEqual(len(debounce_transient_ports(items, prev_ports=set())), 3)
+
+    def test_non_numeric_port_target_is_kept(self):
+        items = [residue(ResidueType.NEW_PORT, "unknown")]
+        self.assertEqual(len(debounce_transient_ports(items, prev_ports=set())), 1)
 
 
 if __name__ == "__main__":
